@@ -117,4 +117,56 @@ public class Util {
             );
         }
     }
+
+    /**
+     * Runs the given task on a separate thread that has a large (8 MB) stack
+     * and returns whatever the task threw. Tests that parse documents nested
+     * hundreds of levels deep use this so that their outcome does not depend
+     * on the stack size of the test JVM, which may be run with a small stack
+     * (for example -Xss512k). A StackOverflowError raised by the task is
+     * returned like any other throwable, so callers can still tell it apart
+     * from the expected JSONException.
+     * @param task the code to run
+     * @return the throwable thrown by the task, or null if it completed normally
+     */
+    public static Throwable throwableFromLargeStack(final Runnable task) {
+        final Throwable[] thrown = new Throwable[1];
+        Thread thread = new Thread(null, new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    task.run();
+                } catch (Throwable t) {
+                    thrown[0] = t;
+                }
+            }
+        }, "json-large-stack-test", 8L * 1024L * 1024L);
+        thread.start();
+        try {
+            thread.join();
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException("Interrupted while waiting for the large stack test thread", e);
+        }
+        return thrown[0];
+    }
+
+    /**
+     * Runs the given parsing task on a large stack (see
+     * {@link #throwableFromLargeStack(Runnable)}) and asserts that it was
+     * rejected with a JSONException reporting that the given maximum nesting
+     * depth was reached. Any other outcome, including a StackOverflowError or
+     * the task completing normally, fails the calling test.
+     * @param maxNestingDepth the nesting depth limit expected in the message
+     * @param task the parsing code to run
+     */
+    public static void assertMaxNestingDepthIsEnforced(int maxNestingDepth, Runnable task) {
+        Throwable thrown = throwableFromLargeStack(task);
+        if (thrown == null) {
+            fail("Expecting a JSONException");
+        }
+        assertTrue("Wrong throwable thrown: " + thrown, thrown instanceof JSONException);
+        assertTrue("Wrong throwable thrown: not expecting message <" + thrown.getMessage() + ">",
+            thrown.getMessage().startsWith("Maximum nesting depth of " + maxNestingDepth));
+    }
 }
